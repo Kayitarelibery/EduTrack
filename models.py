@@ -63,6 +63,47 @@ class ClassRoom:
         conn.close()
         return dict(row) if row else None
 
+    @staticmethod
+    def rename(class_id, new_name):
+        """Rename a class. Returns True on success, False if name is taken or class doesn't exist."""
+        conn = get_connection()
+        cur = conn.cursor()
+        try:
+            existing = ClassRoom.find_by_id(class_id)
+            if not existing:
+                print("Class not found.")
+                return False
+            cur.execute("UPDATE classes SET name = ? WHERE id = ?", (new_name, class_id))
+            conn.commit()
+            return True
+        except Exception as e:
+            print(f"Could not rename class: {e}")
+            return False
+        finally:
+            conn.close()
+
+    @staticmethod
+    def delete(class_id):
+        """
+        Delete a class. Students in this class have their class_id set to
+        NULL automatically (ON DELETE SET NULL FK), so no students are lost.
+        Returns True on success, False if the class doesn't exist.
+        """
+        conn = get_connection()
+        cur = conn.cursor()
+        try:
+            existing = ClassRoom.find_by_id(class_id)
+            if not existing:
+                print("Class not found.")
+                return False
+            cur.execute("DELETE FROM classes WHERE id = ?", (class_id,))
+            conn.commit()
+            return True
+        except Exception as e:
+            print(f"Could not delete class: {e}")
+            return False
+        finally:
+            conn.close()
 
 class Student:
     """CRUD for students."""

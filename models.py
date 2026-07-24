@@ -1,0 +1,229 @@
+"""
+models.py
+---------
+Application logic layer for EduTrack.
+
+Each class below wraps CRUD operations for one entity/table. main.py
+(the CLI layer) calls these methods; these methods talk to the database
+through database.get_connection(). This keeps the menu code, the business
+logic, and the database access cleanly separated.
+"""
+
+from database import get_connection
+
+
+class User:
+    """Handles authentication."""
+
+    @staticmethod
+    def authenticate(username, password):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, username, role FROM users WHERE username = ? AND password = ?",
+            (username, password),
+        )
+        row = cur.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+
+class ClassRoom:
+    """CRUD for classes/subjects."""
+
+    @staticmethod
+    def create(name):
+        conn = get_connection()
+        cur = conn.cursor()
+        try:
+            cur.execute("INSERT INTO classes (name) VALUES (?)", (name,))
+            conn.commit()
+            return cur.lastrowid
+        except Exception as e:
+            print(f"Could not create class: {e}")
+            return None
+        finally:
+            conn.close()
+
+    @staticmethod
+    def get_all():
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM classes ORDER BY name")
+        rows = [dict(r) for r in cur.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def find_by_id(class_id):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM classes WHERE id = ?", (class_id,))
+        row = cur.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+
+class Student:
+    """CRUD for students."""
+
+    @staticmethod
+    def create(name, class_id):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("INSERT INTO students (name, class_id) VALUES (?, ?)", (name, class_id))
+        conn.commit()
+        new_id = cur.lastrowid
+        conn.close()
+        return new_id
+
+    @staticmethod
+    def get_all():
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT students.id, students.name, classes.name AS class_name, students.class_id
+            FROM students
+            LEFT JOIN classes ON students.class_id = classes.id
+            ORDER BY students.name
+        """)
+        rows = [dict(r) for r in cur.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def get_by_class(class_id):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM students WHERE class_id = ? ORDER BY name", (class_id,))
+        rows = [dict(r) for r in cur.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def find_by_id(student_id):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM students WHERE id = ?", (student_id,))
+        row = cur.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    @staticmethod
+    def update(student_id, name=None, class_id=None):
+        conn = get_connection()
+        cur = conn.cursor()
+        if name is not None:
+            cur.execute("UPDATE students SET name = ? WHERE id = ?", (name, student_id))
+        if class_id is not None:
+            cur.execute("UPDATE students SET class_id = ? WHERE id = ?", (class_id, student_id))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def delete(student_id):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("DELETE FROM students WHERE id = ?", (student_id,))
+        conn.commit()
+        conn.close()
+
+
+class Attendance:
+    """CRUD for attendance records."""
+
+    @staticmethod
+    def mark(student_id, date, status):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO attendance (student_id, date, status) VALUES (?, ?, ?)",
+            (student_id, date, status),
+        )
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def get_for_student(student_id):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT * FROM attendance WHERE student_id = ? ORDER BY date DESC", (student_id,)
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def attendance_rate(student_id):
+        """Returns the percentage of 'present' or 'late' records out of all records."""
+        records = Attendance.get_for_student(student_id)
+        if not records:
+            return None
+        present = sum(1 for r in records if r["status"] in ("present", "late"))
+        return round((present / len(records)) * 100, 1)
+
+
+class Grade:
+    """CRUD for grade/assessment records."""
+
+    @staticmethod
+    def record(student_id, subject, score, date):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO grades (student_id, subject, score, date) VALUES (?, ?, ?, ?)",
+            (student_id, subject, score, date),
+        )
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def get_for_student(student_id):
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM grades WHERE student_id = ? ORDER BY date DESC", (student_id,))
+        rows = [dict(r) for r in cur.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def average(student_id):
+        records = Grade.get_for_student(student_id)
+        if not records:
+            return None
+        return round(sum(r["score"] for r in records) / len(records), 1)
+
+
+class Report:
+    """Aggregate/reporting logic - combines attendance + grades to flag at-risk students."""
+
+    ATTENDANCE_THRESHOLD = 75.0  # below this % is flagged
+    GRADE_THRESHOLD = 50.0       # below this average is flagged
+
+    @staticmethod
+    def student_summary(student_id):
+        student = Student.find_by_id(student_id)
+        if not student:
+            return None
+        att_rate = Attendance.attendance_rate(student_id)
+        grade_avg = Grade.average(student_id)
+
+        at_risk_reasons = []
+        if att_rate is not None and att_rate < Report.ATTENDANCE_THRESHOLD:
+            at_risk_reasons.append(f"low attendance ({att_rate}%)")
+        if grade_avg is not None and grade_avg < Report.GRADE_THRESHOLD:
+            at_risk_reasons.append(f"low grade average ({grade_avg})")
+
+        return {
+            "student": student,
+            "attendance_rate": att_rate,
+            "grade_average": grade_avg,
+            "at_risk": bool(at_risk_reasons),
+            "reasons": at_risk_reasons,
+        }
+
+    @staticmethod
+    def class_summary(class_id):
+        students = Student.get_by_class(class_id)
+        return [Report.student_summary(s["id"]) for s in students]

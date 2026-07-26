@@ -4,6 +4,9 @@ main.py
 CLI layer for EduTrack. Handles login, menus, and user input only.
 All business logic is delegated to models.py; all storage is delegated
 to database.py. This file should never contain raw SQL.
+
+Note: string formatting uses .format() instead of f-strings throughout,
+so this runs on Python 3.4+ (f-strings require 3.6+).
 """
 
 from datetime import date
@@ -25,11 +28,20 @@ def login():
         password = input("Password: ").strip()
         user = User.authenticate(username, password)
         if user:
-            print(f"\nLogin successful. Welcome, {user['username']} ({user['role']}).")
+            print("\nLogin successful. Welcome, {} ({}).".format(user["username"], user["role"]))
             return user
         print("Invalid credentials. Try again.\n")
     print("Too many failed attempts. Exiting.")
     return None
+
+
+def read_int(prompt):
+    """Read an integer from the user, re-prompting on bad input instead of crashing."""
+    while True:
+        raw = input(prompt).strip()
+        if raw.lstrip("-").isdigit():
+            return int(raw)
+        print("  Please enter a valid whole number.")
 
 
 # ---------------------- Teacher/Admin menus ----------------------
@@ -51,28 +63,32 @@ def manage_students_menu():
                 print("No classes exist yet. Create a class first.")
                 continue
             for c in classes:
-                print(f"  {c['id']}: {c['name']}")
-            class_id = input("Assign to class ID: ").strip()
-            Student.create(name, int(class_id))
-            print(f"Student '{name}' added.")
+                print("  {}: {}".format(c["id"], c["name"]))
+            class_id = read_int("Assign to class ID: ")
+            new_id, message = Student.create(name, class_id)
+            print(message)
 
         elif choice == "2":
             students = Student.get_all()
             if not students:
                 print("No students yet.")
             for s in students:
-                print(f"  [{s['id']}] {s['name']} - Class: {s['class_name'] or 'Unassigned'}")
+                print("  [{}] {} - Class: {}".format(s["id"], s["name"], s["class_name"] or "Unassigned"))
 
         elif choice == "3":
-            sid = input("Student ID to update: ").strip()
+            sid = read_int("Student ID to update: ")
             new_name = input("New name (leave blank to skip): ").strip()
-            Student.update(int(sid), name=new_name or None)
-            print("Student updated.")
+            success, message = Student.update(sid, name=new_name or None)
+            print(message)
 
         elif choice == "4":
-            sid = input("Student ID to remove: ").strip()
-            Student.delete(int(sid))
-            print("Student removed.")
+            sid = read_int("Student ID to remove: ")
+            confirm = input("Are you sure you want to remove student {}? (y/n): ".format(sid)).strip().lower()
+            if confirm == "y":
+                success, message = Student.delete(sid)
+                print(message)
+            else:
+                print("Cancelled.")
 
         elif choice == "5":
             break
@@ -85,17 +101,31 @@ def manage_classes_menu():
         print("\n--- Manage Classes ---")
         print("1. Add class")
         print("2. View all classes")
-        print("3. Back to main menu")
+        print("3. Rename class")
+        print("4. Delete class")
+        print("5. Back to main menu")
         choice = input("Choose an option: ").strip()
 
         if choice == "1":
             name = input("Class name: ").strip()
             ClassRoom.create(name)
-            print(f"Class '{name}' created.")
+            print("Class '{}' created.".format(name))
         elif choice == "2":
             for c in ClassRoom.get_all():
-                print(f"  [{c['id']}] {c['name']}")
+                print("  [{}] {}".format(c["id"], c["name"]))
         elif choice == "3":
+            cid = read_int("Class ID to rename: ")
+            new_name = input("New class name: ").strip()
+            if ClassRoom.rename(cid, new_name):
+                print("Class renamed.")
+        elif choice == "4":
+            cid = read_int("Class ID to delete: ")
+            confirm = input("Students in this class will become Unassigned. Continue? (y/n): ").strip().lower()
+            if confirm == "y" and ClassRoom.delete(cid):
+                print("Class deleted.")
+            elif confirm != "y":
+                print("Cancelled.")
+        elif choice == "5":
             break
         else:
             print("Invalid option.")
@@ -108,7 +138,7 @@ def mark_attendance_menu():
         print("No classes exist yet.")
         return
     for c in classes:
-        print(f"  {c['id']}: {c['name']}")
+        print("  {}: {}".format(c["id"], c["name"]))
     class_id = input("Select class ID: ").strip()
     students = Student.get_by_class(int(class_id))
     if not students:
@@ -117,12 +147,12 @@ def mark_attendance_menu():
 
     today = date.today().isoformat()
     for s in students:
-        status = input(f"  {s['name']} - present/absent/late: ").strip().lower()
+        status = input("  {} - present/absent/late: ".format(s["name"])).strip().lower()
         if status not in ("present", "absent", "late"):
             print("    Invalid status, defaulting to 'absent'.")
             status = "absent"
         Attendance.mark(s["id"], today, status)
-    print(f"Attendance saved for {today}.")
+    print("Attendance saved for {}.".format(today))
 
 
 def record_grades_menu():
@@ -137,7 +167,7 @@ def record_grades_menu():
     today = date.today().isoformat()
     try:
         Grade.record(int(sid), subject, float(score), today)
-        print(f"Grade recorded for {student['name']}.")
+        print("Grade recorded for {}.".format(student["name"]))
     except ValueError:
         print("Invalid score.")
 
@@ -156,7 +186,7 @@ def view_reports_menu():
     elif choice == "2":
         classes = ClassRoom.get_all()
         for c in classes:
-            print(f"  {c['id']}: {c['name']}")
+            print("  {}: {}".format(c["id"], c["name"]))
         cid = input("Select class ID: ").strip()
         summaries = Report.class_summary(int(cid))
         if not summaries:
@@ -173,13 +203,17 @@ def print_summary(summary):
         return
     s = summary["student"]
     flag = " *** AT RISK ***" if summary["at_risk"] else ""
-    print(f"\n  {s['name']} (ID {s['id']}){flag}")
-    print(f"    Attendance rate : {summary['attendance_rate']}%"
-          if summary["attendance_rate"] is not None else "    Attendance rate : No records")
-    print(f"    Grade average   : {summary['grade_average']}"
-          if summary["grade_average"] is not None else "    Grade average   : No records")
+    print("\n  {} (ID {}){}".format(s["name"], s["id"], flag))
+    if summary["attendance_rate"] is not None:
+        print("    Attendance rate : {}%".format(summary["attendance_rate"]))
+    else:
+        print("    Attendance rate : No records")
+    if summary["grade_average"] is not None:
+        print("    Grade average   : {}".format(summary["grade_average"]))
+    else:
+        print("    Grade average   : No records")
     if summary["reasons"]:
-        print(f"    Reasons flagged : {', '.join(summary['reasons'])}")
+        print("    Reasons flagged : {}".format(", ".join(summary["reasons"])))
 
 
 def teacher_main_menu(user):

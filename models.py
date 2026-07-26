@@ -7,6 +7,9 @@ Each class below wraps CRUD operations for one entity/table. main.py
 (the CLI layer) calls these methods; these methods talk to the database
 through database.get_connection(). This keeps the menu code, the business
 logic, and the database access cleanly separated.
+
+Note: string formatting uses .format() instead of f-strings throughout,
+so this runs on Python 3.4+ (f-strings require 3.6+).
 """
 
 from database import get_connection
@@ -40,7 +43,7 @@ class ClassRoom:
             conn.commit()
             return cur.lastrowid
         except Exception as e:
-            print(f"Could not create class: {e}")
+            print("Could not create class: {}".format(e))
             return None
         finally:
             conn.close()
@@ -77,7 +80,7 @@ class ClassRoom:
             conn.commit()
             return True
         except Exception as e:
-            print(f"Could not rename class: {e}")
+            print("Could not rename class: {}".format(e))
             return False
         finally:
             conn.close()
@@ -100,23 +103,68 @@ class ClassRoom:
             conn.commit()
             return True
         except Exception as e:
-            print(f"Could not delete class: {e}")
+            print("Could not delete class: {}".format(e))
             return False
         finally:
             conn.close()
 
+
 class Student:
-    """CRUD for students."""
+    """
+    CRUD for students.
+
+    Improvements in this version (Member 1 - student management polish):
+      - name validation (no blank/whitespace-only names)
+      - duplicate-name checking (case-insensitive), so the same student
+        can't accidentally be added twice
+      - class_id validation (must refer to a real class if provided)
+      - clear, specific error messages returned to the caller instead of
+        silent failures or raw DB exceptions
+      - create()/update()/delete() now all return a (success, message)
+        tuple so main.py can show the user exactly what happened
+    """
+
+    @staticmethod
+    def _name_exists(name, exclude_id=None):
+        """Case-insensitive duplicate-name check. Optionally excludes one student id (used by update)."""
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM students WHERE LOWER(name) = LOWER(?)", (name,))
+        rows = cur.fetchall()
+        conn.close()
+        for row in rows:
+            if exclude_id is None or row["id"] != exclude_id:
+                return True
+        return False
 
     @staticmethod
     def create(name, class_id):
+        """
+        Add a new student.
+        Returns (student_id, message) on success, (None, error_message) on failure.
+        """
+        if name is None or not name.strip():
+            return None, "Student name cannot be empty."
+        name = name.strip()
+
+        if Student._name_exists(name):
+            return None, "A student named '{}' already exists. Use a different name " \
+                          "or update the existing record instead.".format(name)
+
+        if class_id is not None and ClassRoom.find_by_id(class_id) is None:
+            return None, "Class ID {} does not exist.".format(class_id)
+
         conn = get_connection()
         cur = conn.cursor()
-        cur.execute("INSERT INTO students (name, class_id) VALUES (?, ?)", (name, class_id))
-        conn.commit()
-        new_id = cur.lastrowid
-        conn.close()
-        return new_id
+        try:
+            cur.execute("INSERT INTO students (name, class_id) VALUES (?, ?)", (name, class_id))
+            conn.commit()
+            new_id = cur.lastrowid
+            return new_id, "Student '{}' added with ID {}.".format(name, new_id)
+        except Exception as e:
+            return None, "Could not add student: {}".format(e)
+        finally:
+            conn.close()
 
     @staticmethod
     def get_all():
@@ -152,22 +200,58 @@ class Student:
 
     @staticmethod
     def update(student_id, name=None, class_id=None):
+        """
+        Update a student's name and/or class.
+        Returns (True, message) on success, (False, error_message) on failure.
+        """
+        existing = Student.find_by_id(student_id)
+        if not existing:
+            return False, "Student ID {} not found.".format(student_id)
+
+        if name is not None:
+            if not name.strip():
+                return False, "New name cannot be empty."
+            name = name.strip()
+            if Student._name_exists(name, exclude_id=student_id):
+                return False, "Another student is already named '{}'. Choose a different name.".format(name)
+
+        if class_id is not None and ClassRoom.find_by_id(class_id) is None:
+            return False, "Class ID {} does not exist.".format(class_id)
+
         conn = get_connection()
         cur = conn.cursor()
-        if name is not None:
-            cur.execute("UPDATE students SET name = ? WHERE id = ?", (name, student_id))
-        if class_id is not None:
-            cur.execute("UPDATE students SET class_id = ? WHERE id = ?", (class_id, student_id))
-        conn.commit()
-        conn.close()
+        try:
+            if name is not None:
+                cur.execute("UPDATE students SET name = ? WHERE id = ?", (name, student_id))
+            if class_id is not None:
+                cur.execute("UPDATE students SET class_id = ? WHERE id = ?", (class_id, student_id))
+            conn.commit()
+            return True, "Student ID {} updated.".format(student_id)
+        except Exception as e:
+            return False, "Could not update student: {}".format(e)
+        finally:
+            conn.close()
 
     @staticmethod
     def delete(student_id):
+        """
+        Delete a student. Returns (True, message) on success,
+        (False, error_message) if the student doesn't exist.
+        """
+        existing = Student.find_by_id(student_id)
+        if not existing:
+            return False, "Student ID {} not found.".format(student_id)
+
         conn = get_connection()
         cur = conn.cursor()
-        cur.execute("DELETE FROM students WHERE id = ?", (student_id,))
-        conn.commit()
-        conn.close()
+        try:
+            cur.execute("DELETE FROM students WHERE id = ?", (student_id,))
+            conn.commit()
+            return True, "Student '{}' (ID {}) removed.".format(existing["name"], student_id)
+        except Exception as e:
+            return False, "Could not remove student: {}".format(e)
+        finally:
+            conn.close()
 
 
 class Attendance:
@@ -252,9 +336,9 @@ class Report:
 
         at_risk_reasons = []
         if att_rate is not None and att_rate < Report.ATTENDANCE_THRESHOLD:
-            at_risk_reasons.append(f"low attendance ({att_rate}%)")
+            at_risk_reasons.append("low attendance ({}%)".format(att_rate))
         if grade_avg is not None and grade_avg < Report.GRADE_THRESHOLD:
-            at_risk_reasons.append(f"low grade average ({grade_avg})")
+            at_risk_reasons.append("low grade average ({})".format(grade_avg))
 
         return {
             "student": student,

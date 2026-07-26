@@ -212,6 +212,7 @@ def print_summary(summary):
         print("    Grade average   : {}".format(summary["grade_average"]))
     else:
         print("    Grade average   : No records")
+    print("    Risk level      : {}".format(summary.get("risk_level", "stable")))
     if summary["reasons"]:
         print("    Reasons flagged : {}".format(", ".join(summary["reasons"])))
 

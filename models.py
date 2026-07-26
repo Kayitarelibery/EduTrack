@@ -334,18 +334,32 @@ class Report:
         att_rate = Attendance.attendance_rate(student_id)
         grade_avg = Grade.average(student_id)
 
-        at_risk_reasons = []
-        if att_rate is not None and att_rate < Report.ATTENDANCE_THRESHOLD:
-            at_risk_reasons.append("low attendance ({}%)".format(att_rate))
-        if grade_avg is not None and grade_avg < Report.GRADE_THRESHOLD:
-            at_risk_reasons.append("low grade average ({})".format(grade_avg))
+        reasons = []
+        attendance_low = att_rate is not None and att_rate < Report.ATTENDANCE_THRESHOLD
+        grade_low = grade_avg is not None and grade_avg < Report.GRADE_THRESHOLD
+
+        if attendance_low:
+            reasons.append("low attendance ({}%)".format(att_rate))
+        if grade_low:
+            reasons.append("low grade average ({})".format(grade_avg))
+
+        if not reasons:
+            if att_rate is None and grade_avg is None:
+                risk_level = "insufficient_data"
+            else:
+                risk_level = "stable"
+        elif len(reasons) >= 2:
+            risk_level = "critical"
+        else:
+            risk_level = "warning"
 
         return {
             "student": student,
             "attendance_rate": att_rate,
             "grade_average": grade_avg,
-            "at_risk": bool(at_risk_reasons),
-            "reasons": at_risk_reasons,
+            "at_risk": risk_level in ("warning", "critical"),
+            "risk_level": risk_level,
+            "reasons": reasons,
         }
 
     @staticmethod

@@ -176,6 +176,7 @@ def view_reports_menu():
     print("\n--- View Reports ---")
     print("1. Report for one student")
     print("2. Report for a whole class")
+    print("3. Attendance trend for one student (multi-week)")
     choice = input("Choose an option: ").strip()
 
     if choice == "1":
@@ -193,6 +194,14 @@ def view_reports_menu():
             print("No students in this class.")
         for s in summaries:
             print_summary(s)
+
+    elif choice == "3":
+        sid = input("Student ID: ").strip()
+        days = input("How many days back? (leave blank for 28): ").strip()
+        days = int(days) if days.isdigit() else 28
+        trend = Report.attendance_trend(int(sid), days=days)
+        print_trend(trend)
+
     else:
         print("Invalid option.")
 
@@ -215,6 +224,36 @@ def print_summary(summary):
     print("    Risk level      : {}".format(summary.get("risk_level", "stable")))
     if summary["reasons"]:
         print("    Reasons flagged : {}".format(", ".join(summary["reasons"])))
+
+
+def print_trend(trend):
+    if not trend:
+        print("Student not found.")
+        return
+
+    s = trend["student"]
+    print("\n  Attendance trend for {} (ID {})".format(s["name"], s["id"]))
+
+    weeks = trend["weeks"]
+    if not weeks:
+        print("    No attendance records in this period.")
+        return
+
+    print("    {:<12} {:<12} {:>7} {:>7} {:>7} {:>7}".format(
+        "Week of", "Week end", "Present", "Absent", "Late", "Rate"))
+    for w in weeks:
+        print("    {:<12} {:<12} {:>7} {:>7} {:>7} {:>6}%".format(
+            w["week_start"], w["week_end"], w["present"], w["absent"], w["late"], w["rate"]))
+
+    if trend["direction"]:
+        arrow = {"improving": "up", "declining": "down", "stable": "flat"}[trend["direction"]]
+        print("    Overall trend   : {} ({}{} pts vs first half of period)".format(
+            trend["direction"], "+" if trend["delta"] >= 0 else "", trend["delta"]))
+    else:
+        print("    Overall trend   : not enough records yet to tell")
+
+    if trend["streak_status"]:
+        print("    Current streak  : {} x {}".format(trend["streak_status"], trend["streak_count"]))
 
 
 def teacher_main_menu(user):

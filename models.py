@@ -12,6 +12,9 @@ Note: string formatting uses .format() instead of f-strings throughout,
 so this runs on Python 3.4+ (f-strings require 3.6+).
 """
 
+from datetime import date, datetime, timedelta
+from collections import OrderedDict
+
 from database import get_connection
 
 
@@ -288,6 +291,115 @@ class Attendance:
         present = sum(1 for r in records if r["status"] in ("present", "late"))
         return round((present / len(records)) * 100, 1)
 
+    # ---------------- Trend reporting (multi-day view) ----------------
+    # These additions let the app show more than a single overall rate:
+    # they break attendance into a week-by-week timeline, say whether the
+    # trend is improving/declining, and surface the student's current
+    # consecutive present/absent/late streak.
+
+    @staticmethod
+    def get_recent(student_id, days=30):
+        """Return attendance records for a student from the last `days` days, oldest first."""
+        conn = get_connection()
+        cur = conn.cursor()
+        cutoff = (date.today() - timedelta(days=days)).isoformat()
+        cur.execute(
+            "SELECT * FROM attendance WHERE student_id = ? AND date >= ? ORDER BY date ASC",
+            (student_id, cutoff),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def weekly_breakdown(student_id, days=28):
+        """
+        Group recent attendance into calendar weeks (Mon-Sun) and compute the
+        attendance rate for each week, oldest week first.
+
+        Returns a list of dicts, one per week that has at least one record:
+            {week_start, week_end, present, absent, late, total, rate}
+        """
+        records = Attendance.get_recent(student_id, days)
+        weeks = OrderedDict()
+
+        for r in records:
+            d = datetime.strptime(r["date"], "%Y-%m-%d").date()
+            week_start = d - timedelta(days=d.weekday())  # Monday of that week
+            key = week_start.isoformat()
+            if key not in weeks:
+                weeks[key] = {"week_start": key, "present": 0, "absent": 0, "late": 0, "total": 0}
+            weeks[key][r["status"]] += 1
+            weeks[key]["total"] += 1
+
+        breakdown = []
+        for key, data in weeks.items():
+            present_or_late = data["present"] + data["late"]
+            data["rate"] = round((present_or_late / data["total"]) * 100, 1) if data["total"] else None
+            week_start_date = datetime.strptime(key, "%Y-%m-%d").date()
+            data["week_end"] = (week_start_date + timedelta(days=6)).isoformat()
+            breakdown.append(data)
+        return breakdown
+
+    @staticmethod
+    def trend_direction(student_id, days=28):
+        """
+        Compare the attendance rate in the first half of the period to the
+        second half to describe whether attendance is improving, declining,
+        or stable over time.
+
+        Returns (direction, delta):
+            direction is 'improving', 'declining', 'stable', or None if there
+            isn't enough data yet (fewer than 4 records in the window).
+            delta is the percentage-point change, second half minus first half.
+        """
+        records = Attendance.get_recent(student_id, days)
+        if len(records) < 4:
+            return None, None
+
+        midpoint = len(records) // 2
+        first_half, second_half = records[:midpoint], records[midpoint:]
+
+        def rate(recs):
+            present = sum(1 for r in recs if r["status"] in ("present", "late"))
+            return (present / len(recs)) * 100 if recs else 0.0
+
+        delta = round(rate(second_half) - rate(first_half), 1)
+        if delta > 5:
+            direction = "improving"
+        elif delta < -5:
+            direction = "declining"
+        else:
+            direction = "stable"
+        return direction, delta
+
+    @staticmethod
+    def current_streak(student_id):
+        """
+        Returns (status, count) describing the student's current run of
+        consecutive identical statuses, based on the most recent records.
+        E.g. ('absent', 3) means the last 3 recorded days were all absences.
+        Returns (None, 0) if there are no records.
+        """
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT status FROM attendance WHERE student_id = ? ORDER BY date DESC",
+            (student_id,),
+        )
+        rows = cur.fetchall()
+        conn.close()
+        if not rows:
+            return None, 0
+
+        streak_status = rows[0]["status"]
+        count = 0
+        for row in rows:
+            if row["status"] != streak_status:
+                break
+            count += 1
+        return streak_status, count
+
 
 class Grade:
     """CRUD for grade/assessment records."""
@@ -366,3 +478,26 @@ class Report:
     def class_summary(class_id):
         students = Student.get_by_class(class_id)
         return [Report.student_summary(s["id"]) for s in students]
+
+    @staticmethod
+    def attendance_trend(student_id, days=28):
+        """
+        Multi-day attendance trend report for one student: weekly breakdown,
+        overall direction, and current streak. Returns None if the student
+        doesn't exist.
+        """
+        student = Student.find_by_id(student_id)
+        if not student:
+            return None
+
+        direction, delta = Attendance.trend_direction(student_id, days=days)
+        streak_status, streak_count = Attendance.current_streak(student_id)
+
+        return {
+            "student": student,
+            "weeks": Attendance.weekly_breakdown(student_id, days=days),
+            "direction": direction,
+            "delta": delta,
+            "streak_status": streak_status,
+            "streak_count": streak_count,
+        }
